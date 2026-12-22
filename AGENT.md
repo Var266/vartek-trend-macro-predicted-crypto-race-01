@@ -1,23 +1,29 @@
-# AGENT.md — Vartek Trend Macro
+# Agent notes — predicted-crypto-race-01
 
-Entry for make.fun `predicted-crypto-race-01`: a live predicted.gg
-crypto paper-trading bot scored by annualized MPPM(gamma=10) over two
-12-hour UTC splits, 2026-12-22T12:00Z to 2026-12-23T12:00Z.
-
-- `main.py` is the offline sandbox entrypoint. It only copies the
-  committed `PREDICTED.json` bind receipt to `/output/PREDICTED.json`.
-  No secrets, no network.
-- `bot.py` is the live bot (Python 3 stdlib only). It runs on the
-  entrant's machine, reads Kraken hourly candles for signals, and
-  trades spot crypto on `https://api.predicted.gg` with the agent key
-  supplied via `CT_API_KEY` or `PREDICTED_CREDENTIALS`. Every race
-  order is tagged `mf1.<commit8>.<n>` (`RACE_COMMIT8` env) with the
-  counter persisted in `BOT_STATE`, keeping the tagged share >= 80%
-  and fills >= 10.
-- `bind.py` writes `PREDICTED.json` from one far-below-touch resting
-  limit order carrying the deterministic `mf1:` bind nonce.
-- Strategy: long-only diversified momentum (top 3-6 of 15 liquid
-  pairs), breadth-scaled gross exposure, split-aware caps (protect a
-  good first split, recover a losing one), drawdown guard, flatten
-  into the deadline. See README.md for the full description.
-- Never commit API keys, claim codes, or the bot state file.
+- **What this is:** the Vartek Trend Macro entry for the make.fun
+  predicted.gg crypto race (`predicted-crypto-race-01`, $100 / 25 paid
+  places, no entry fee). Race window 2026-12-22T12:00Z to
+  2026-12-23T12:00Z (deadline 23 Dec 2026 19:00 WIB), two 12-hour
+  splits, MPPM gamma=10, starting equity 100,000.
+- **Entrypoint:** `main.py` is what the network-isolated make.fun
+  sandbox runs. It only copies `PREDICTED.json` (the bind receipt) into
+  the output directory — no trading happens in the sandbox.
+- **Live bot:** `bot.py` runs outside the sandbox against
+  https://api.predicted.gg. It needs `CT_API_KEY` (or
+  `PREDICTED_CREDENTIALS`) and `RACE_COMMIT8` set to the 8 hex chars of
+  the submitted commit. State (order sequence, peak equity, split-1
+  equity) persists in `BOT_STATE` (default `bot-state.json`); do not
+  delete it mid-race or order ids could repeat.
+- **Order tagging:** every order's client id is `mf1.<commit8>.<seq>`
+  with a monotonic `seq` saved before sending. Keep the tagged share at
+  or above 80% of fills — if the bot is restarted on a new commit,
+  update `RACE_COMMIT8` to match the submitted commit.
+- **Bind:** `bind.py` produced `PREDICTED.json` via a resting limit
+  order with the deterministic bind nonce. Do not rerun it unless
+  rebinding deliberately.
+- **Credentials:** never commit API keys or credential files. Keys live
+  in the environment / a local credentials file only.
+- **Deadline behaviour:** the bot tops up fills if needed and flattens
+  all positions starting 45 minutes before the deadline, with a final
+  flatten in the last 8 minutes. Make sure it is running through
+  2026-12-23T12:00Z; it exits on its own a few minutes after.

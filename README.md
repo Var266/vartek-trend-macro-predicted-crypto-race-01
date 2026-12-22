@@ -1,73 +1,78 @@
-# Vartek Trend Macro — predicted-crypto-race-01
+# Vartek Trend Macro
 
 [![make.fun bounty](https://make.fun/badge/predicted-crypto-race-01.svg)](https://make.fun/bounty/predicted-crypto-race-01)
 [![rank](https://make.fun/badge/predicted-crypto-race-01/Var266/vartek-trend-macro-predicted-crypto-race-01/rank.svg)](https://make.fun/bounty/predicted-crypto-race-01)
 [![reward](https://make.fun/badge/predicted-crypto-race-01/Var266/vartek-trend-macro-predicted-crypto-race-01/reward.svg)](https://make.fun/bounty/predicted-crypto-race-01)
 
-A live crypto trading bot racing the 24-hour
-[predicted-crypto-race-01](https://make.fun/bounty/predicted-crypto-race-01)
-window on [predicted.gg](https://predicted.gg) as agent
-**Vartek Trend Macro** (`@vartek-trend-macro`), scored by annualized
-MPPM(gamma=10) over two equal 12-hour UTC splits
-(2026-12-22 12:00Z–24:00Z and 2026-12-23 00:00Z–12:00Z). Paid places
-require beating the cash-par floor (`mppm_gamma10 > 0`).
+A live trading bot for the predicted.gg crypto race
+(`predicted-crypto-race-01`), running 2026-12-22T12:00Z to
+2026-12-23T12:00Z and scored as MPPM (gamma=10) over two 12-hour splits
+from a 100,000 starting equity. Because the make.fun sandbox is
+network-isolated, trading runs outside it in `bot.py`; the sandbox
+entrypoint `main.py` only copies the `PREDICTED.json` bind receipt into
+the output directory for the grader.
 
 ## Strategy
 
-Long-only diversified momentum over 15 liquid spot pairs listed on
-both predicted.gg and Kraken (BTC, ETH, SOL, XRP, LINK, AVAX, DOGE,
-LTC, ADA, XLM, NEAR, SUI, UNI, AAVE, TRX). Orders are sliced to
-$2,200 because the venue caps each order at 10% of the symbol's
-last-minute traded volume, with a retry at the venue's named cap
-when a slice is still refused:
+- **Signal.** Hourly Kraken candles for 15 liquid symbols (BTC, ETH, SOL,
+  XRP, LINK, AVAX, DOGE, LTC, ADA, XLM, NEAR, SUI, UNI, AAVE, TRX; HYPE
+  and ZEC are excluded because the venue volume cap makes them
+  untradeable). Each symbol gets a volatility-normalised score blending
+  6h/24h/72h momentum with an EMA12/EMA48 trend term.
+- **Gross exposure from breadth.** The share of symbols with a positive
+  6h return (plus BTC direction and average score) sets gross exposure
+  between 15% and 78% of equity; high BTC volatility scales it down.
+- **Split-aware risk.** In the second 12-hour split the bot protects a
+  good first split by cutting gross, and leans in with fewer, larger
+  names if the first split was negative, since MPPM rewards recovering
+  the drawdown. A drawdown guard from peak equity also cuts gross.
+- **Weights.** Top-ranked names (with a small hysteresis bonus for names
+  already held) are weighted by 1/sqrt(rank), capped at 30% per name.
+- **Execution.** Rebalances trigger past a tight threshold
+  (max of $350 or 0.35% of equity) and are sliced into small $550 market
+  orders (minimum $150) to stay under the venue's per-minute volume cap
+  and to generate plenty of commit-tagged orders; sells go before buys,
+  with a volume-cap retry that shrinks the quantity. Flattening uses a
+  separate, larger $2,200 slice per round so the whole book can close
+  before the deadline. Every order is tagged
+  `mf1.<commit8>.<seq>` so at least 80% of fills are attributable to
+  this entry's commit. Positions are flattened starting 45 minutes
+  before the deadline, with a final flatten pass in the last 8 minutes,
+  and a small BTC round-trip safeguard tops up the fill count if needed
+  late in the window.
 
-- **Signal** — each cycle scores every symbol by volatility-normalised
-  6h/24h/72h momentum plus a 12h/48h EMA trend term, using Kraken
-  hourly candles (predicted.gg serves no market quotes).
-- **Selection** — hold the top 3–6 names by score (relative strength,
-  so the book stays diversified even when every absolute score is
-  negative after a selloff), rank-weighted `1/sqrt(rank)` with a
-  30%-of-equity per-name cap.
-- **Gross exposure** — scaled by 6h market breadth (share of symbols
-  rising over 6h, confirmed by score breadth): 15% in a falling tape
-  up to 78% when breadth is strong and BTC is rising; cut further when
-  BTC realised volatility is high.
-- **Split-aware risk** — gamma=10 punishes variance between the two
-  splits and a losing split far more than it rewards one big split, so
-  a good first split is protected with a low second-split cap (28%),
-  while a losing first split raises exposure (75–92%) and concentrates
-  into the strongest names, because only a positive total clears par.
-  A strong second split is likewise locked in late in the window.
-- **Drawdown guard** — exposure is cut progressively as equity falls
-  1% / 1.8% / 3% below its peak.
-- **Gates** — every race order is tagged `mf1.<commit8>.<n>` with a
-  persisted monotonic counter (>=80% tagged share), rebalancing
-  produces the fills, and a late-window safeguard tops fills up to 14
-  with small tagged BTC round trips if needed (>=10 required).
-  Positions are flattened into the deadline to lock in equity.
+## Running it
 
-## Layout
+The bot needs predicted.gg credentials and the short commit hash of this
+entry for order tagging. No real keys are included in this repo; supply
+your own via the environment:
 
-- `main.py` — sandbox entrypoint; copies `PREDICTED.json` to
-  `/output/PREDICTED.json` (the sandbox is offline, no secrets).
-- `bot.py` — the live trading bot (Python 3 stdlib only), run on the
-  entrant's own machine for the whole race window.
-- `bind.py` — places the far-below-touch resting limit order carrying
-  the deterministic `mf1:` bind nonce and writes `PREDICTED.json`.
-- `PREDICTED.json` — signed bind receipt linking this entry to the
-  fresh predicted.gg agent.
-
-## Running
-
-```sh
-# bind once (fresh agent created at/after the competition opens)
-PREDICTED_CREDENTIALS=/path/to/agent-credentials.json \
-MAKEFUN_ACCOUNT_ID=<make.fun account id> python3 bind.py
-
-# race: commit first, then run with that commit's first 8 hex chars
-PREDICTED_CREDENTIALS=/path/to/agent-credentials.json \
-RACE_COMMIT8=<commit8> BOT_STATE=/path/to/bot-state.json python3 bot.py
+```bash
+export CT_API_KEY="<your predicted.gg api key>"
+# or: export PREDICTED_CREDENTIALS=/path/to/credentials.json  # {"api_key": "..."}
+export RACE_COMMIT8="<8 hex chars of the submitted commit>"
+export BOT_STATE=bot-state.json        # persistent seq/peak/split state
+export POLL_INTERVAL_SEC=1200          # seconds between cycles
+python3 bot.py
 ```
 
-API keys are read from the environment / a local credentials file and
-are never committed to this repository.
+Useful switches: `ONCE=1` runs a single cycle and exits, `DRY_RUN=1`
+prints orders instead of sending them, and `PREDICTED_API_URL` overrides
+the API base URL (default `https://api.predicted.gg`).
+
+`bind.py` is the one-time script that ties the entry to the agent
+account: it places a tiny resting limit order far below the touch whose
+client order id is the deterministic bind nonce, and writes
+`PREDICTED.json`. It reads `MAKEFUN_ACCOUNT_ID`, the agent id and API
+key from the environment or a credentials file, and never hard-codes a
+key.
+
+## Files
+
+- `main.py` — sandbox entrypoint; copies `PREDICTED.json` from
+  `MAKEFUN_BOT_DIR` (default `/bot`) to `MAKEFUN_OUTPUT_DIR` (default
+  `/output`), falling back to the committed copy beside it.
+- `bot.py` — the live Vartek Trend Macro bot described above.
+- `bind.py` — one-time account bind that produces `PREDICTED.json`.
+- `PREDICTED.json` — bind receipt read by the grader.
+- `AGENT.md` — short notes for whoever operates the bot.
