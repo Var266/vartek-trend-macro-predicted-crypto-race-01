@@ -50,6 +50,12 @@ SLICE_PAUSE_SEC = 2.0
 # HTTP 403 (error code 1010).  Kraken gets the same header for consistency.
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) vartek-trend-macro/1.1"
 
+# predicted.gg POST /v1/orders is currently very slow and repeatedly
+# timed out at 20s even though GETs stay fast, so give predicted.gg
+# requests 120s to complete.  Kraken keeps its own 20s timeout in
+# fetch_closes() below.
+PREDICTED_TIMEOUT_SEC = 120
+
 # symbol -> (Kraken pair, venue minimum quantity).  HYPE and ZEC are left
 # out on purpose: the venue volume cap makes them effectively untradeable.
 UNIVERSE: dict[str, tuple[str, float]] = {
@@ -168,7 +174,7 @@ class PredictedClient:
                 },
             )
             try:
-                with urllib.request.urlopen(request, timeout=20) as response:
+                with urllib.request.urlopen(request, timeout=PREDICTED_TIMEOUT_SEC) as response:
                     raw = response.read().decode("utf-8", "replace")
                     return json.loads(raw) if raw.strip() else {}
             except urllib.error.HTTPError as exc:
@@ -211,8 +217,14 @@ class PredictedClient:
         *,
         notional: float | None = None,
         qty: float | None = None,
-    ) -> dict:
-        """Send one tagged market order, shrinking on venue volume caps."""
+    ) -> bool:
+        """Send one tagged market order, shrinking on venue volume caps.
+
+        Returns True on success and False on failure (e.g. a timeout
+        after all retries): one failed order must not abort the whole
+        cycle, so callers check the result and move on to the next
+        order/symbol; a later cycle or flatten round can retry.
+        """
         min_qty = UNIVERSE.get(symbol, ("", 0.0))[1]
         current_qty = qty
         current_notional = notional
@@ -236,26 +248,30 @@ class PredictedClient:
                 log(f"DRY_RUN order {json.dumps(body)}")
                 self.state.orders_sent += 1
                 self.state.save()
-                return {"dry_run": True, "client_order_id": body["client_order_id"]}
+                return True
             try:
-                receipt = self._request("POST", "/v1/orders", body)
+                self._request("POST", "/v1/orders", body)
             except RuntimeError as exc:
                 capped_qty = parse_volume_cap(str(exc))
-                if capped_qty is None or attempt >= 2:
-                    raise
-                shrunk = 0.85 * capped_qty
-                if shrunk < min_qty:
-                    raise
-                log(f"volume cap on {symbol}; retrying with qty={shrunk:.8g}")
-                current_qty = shrunk
-                current_notional = None
-                continue
+                if capped_qty is not None and attempt < 2:
+                    shrunk = 0.85 * capped_qty
+                    if shrunk >= min_qty:
+                        log(f"volume cap on {symbol}; retrying with qty={shrunk:.8g}")
+                        current_qty = shrunk
+                        current_notional = None
+                        continue
+                # Do not raise: a single failed/timed-out order returns
+                # False so rebalance/flatten continue with the next
+                # order and the cycle still finishes normally.
+                log(f"order failed {body['client_order_id']} {side} {symbol}: {exc}")
+                return False
             self.state.orders_sent += 1
             self.state.save()
             log(f"order sent {body['client_order_id']} {side} {symbol} "
                 f"{'qty=' + body['qty'] if 'qty' in body else 'notional=' + body['notional']}")
-            return receipt
-        raise RuntimeError(f"order for {symbol} failed after volume-cap retries")
+            return True
+        log(f"order for {symbol} failed after volume-cap retries")
+        return False
 
 
 def format_qty(qty: float) -> str:
@@ -460,7 +476,11 @@ def sell_sliced(client: PredictedClient, symbol: str, position: dict, sell_value
             client.place_order(symbol, "sell", qty=qty)
             break
         qty = min(ORDER_SLICE_USD / price, remaining_qty)
-        client.place_order(symbol, "sell", qty=qty)
+        if not client.place_order(symbol, "sell", qty=qty):
+            # Skip this symbol's remaining slices; rebalance moves on
+            # to the next symbol instead of aborting the cycle.
+            log(f"sell {symbol}: slice failed, skipping remaining slices")
+            return
         remaining_qty -= qty
         remaining_value -= ORDER_SLICE_USD
         time.sleep(SLICE_PAUSE_SEC)
@@ -472,7 +492,11 @@ def buy_sliced(client: PredictedClient, symbol: str, buy_value: float) -> None:
         slice_usd = min(ORDER_SLICE_USD, remaining)
         if slice_usd < MIN_ORDER_USD:
             break
-        client.place_order(symbol, "buy", notional=round(slice_usd, 2))
+        if not client.place_order(symbol, "buy", notional=round(slice_usd, 2)):
+            # Skip this symbol's remaining slices; rebalance moves on
+            # to the next symbol instead of aborting the cycle.
+            log(f"buy {symbol}: slice failed, skipping remaining slices")
+            return
         remaining -= slice_usd
         if remaining >= MIN_ORDER_USD:
             time.sleep(SLICE_PAUSE_SEC)
@@ -518,10 +542,11 @@ def flatten(client: PredictedClient) -> None:
                 qty = position["qty"]
             else:
                 qty = FLATTEN_SLICE_USD / position["mark_price"]
-            try:
-                client.place_order(symbol, "sell", qty=qty)
-            except RuntimeError as exc:
-                log(f"flatten sell {symbol} failed: {exc}")
+            # place_order returns False on failure instead of raising,
+            # so flatten continues with the next symbol (and the next
+            # round retries whatever is still open).
+            if not client.place_order(symbol, "sell", qty=qty):
+                log(f"flatten sell {symbol} failed; continuing")
             time.sleep(SLICE_PAUSE_SEC)
 
 
@@ -539,14 +564,21 @@ def ensure_fills(client: PredictedClient, now: datetime) -> None:
         try:
             positions = client.positions()
             btc_price = positions.get("BTC-USD", {}).get("mark_price", 0.0)
-            client.place_order("BTC-USD", "buy", notional=600.0)
+            if not client.place_order("BTC-USD", "buy", notional=600.0):
+                log("fill safeguard buy failed; stopping safeguard this cycle")
+                return
             time.sleep(SLICE_PAUSE_SEC)
             if btc_price > 0:
-                client.place_order("BTC-USD", "sell", qty=600.0 / btc_price)
+                if not client.place_order("BTC-USD", "sell", qty=600.0 / btc_price):
+                    log("fill safeguard sell failed; stopping safeguard this cycle")
+                    return
             else:
                 refreshed = client.positions().get("BTC-USD")
-                if refreshed:
-                    client.place_order("BTC-USD", "sell", qty=refreshed["qty"])
+                if refreshed and not client.place_order(
+                    "BTC-USD", "sell", qty=refreshed["qty"]
+                ):
+                    log("fill safeguard sell failed; stopping safeguard this cycle")
+                    return
             time.sleep(SLICE_PAUSE_SEC)
             fills = client.fill_count()
         except RuntimeError as exc:
