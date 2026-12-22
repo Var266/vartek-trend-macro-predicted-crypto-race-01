@@ -14,9 +14,12 @@ require beating the cash-par floor (`mppm_gamma10 > 0`).
 
 ## Strategy
 
-Long-only diversified momentum over 16 liquid spot pairs listed on
+Long-only diversified momentum over 15 liquid spot pairs listed on
 both predicted.gg and Kraken (BTC, ETH, SOL, XRP, LINK, AVAX, DOGE,
-LTC, ADA, XLM, NEAR, SUI, UNI, AAVE, HYPE, ZEC):
+LTC, ADA, XLM, NEAR, SUI, UNI, AAVE, TRX). Orders are sliced to
+$2,200 because the venue caps each order at 10% of the symbol's
+last-minute traded volume, with a retry at the venue's named cap
+when a slice is still refused:
 
 - **Signal** — each cycle scores every symbol by volatility-normalised
   6h/24h/72h momentum plus a 12h/48h EMA trend term, using Kraken

@@ -73,15 +73,18 @@ UNIVERSE = {
     "SUI-USD": ("SUIUSD", 5.0),
     "UNI-USD": ("UNIUSD", 0.7),
     "AAVE-USD": ("AAVEUSD", 0.03),
-    "HYPE-USD": ("HYPEUSD", 0.06),
-    "ZEC-USD": ("ZECUSD", 0.004),
+    "TRX-USD": ("TRXUSD", 16.0),
 }
+# HYPE/ZEC are deliberately excluded: the venue caps each order at 10%
+# of the symbol's last-minute traded volume, and their minute volume
+# makes the cap a few dollars -- untradeable at portfolio scale.
 
 MAX_NAME_FRAC = 0.30          # per-symbol cap, fraction of equity
 REBALANCE_MIN_USD = 700.0     # ignore deltas smaller than this ...
 REBALANCE_MIN_FRAC = 0.008    # ... or this fraction of equity
 MIN_ORDER_USD = 400.0
 TARGET_FILLS = 14             # gate is 10; keep a margin
+ORDER_SLICE_USD = 2200.0      # venue caps orders at 10% of 1-min volume
 
 
 def log(msg: str) -> None:
@@ -176,7 +179,8 @@ class Bot:
             log(f"fill count unavailable ({exc}); using orders_sent")
             return int(self.state.get("orders_sent", 0))
 
-    def place(self, symbol: str, side: str, *, notional=None, qty=None) -> bool:
+    def place(self, symbol: str, side: str, *, notional=None, qty=None,
+              _cap_retry: int = 0) -> bool:
         self.state["seq"] += 1
         client_id = f"mf1.{self.commit8}.{self.state['seq']}"
         order = {
@@ -199,6 +203,20 @@ class Bot:
             accepted = self.api("/v1/orders", payload=order)
         except RuntimeError as exc:
             log(f"order rejected {side} {symbol} id={client_id}: {exc}")
+            # Volume cap: the venue names the largest quantity it would
+            # take right now.  Retry once at 85% of that cap (as a qty
+            # order) when the cap is still a meaningful size.
+            import re as _re
+            match = _re.search(r'"max_qty"\s*:\s*"([0-9.]+)"', str(exc))
+            if match and "volume_cap" in str(exc) and _cap_retry < 2:
+                cap_qty = float(match.group(1)) * 0.85
+                min_qty = UNIVERSE.get(symbol, ("", 0.0))[1]
+                if cap_qty >= min_qty and cap_qty > 0:
+                    log(f"volume_cap retry {side} {symbol} qty={cap_qty:.8f}")
+                    time.sleep(2)
+                    return self.place(symbol, side,
+                                      qty=f"{cap_qty:.8f}".rstrip("0").rstrip("."),
+                                      _cap_retry=_cap_retry + 1)
             return False
         self.state["orders_sent"] += 1
         self._save_state()
@@ -314,7 +332,16 @@ class Bot:
         return gross, max_names
 
     def target_weights(self, sig: dict, gross: float, max_names: int) -> dict:
-        ranked = sorted(sig.items(), key=lambda kv: -kv[1]["score"])
+        # Hysteresis: a held name gets a score bonus so borderline rank
+        # flips do not churn the book (each round trip pays the 0.1%
+        # venue fee plus spread, which compounds over 24 hours).
+        try:
+            held = set(self.positions())
+        except Exception:
+            held = set()
+        ranked = sorted(
+            sig.items(),
+            key=lambda kv: -(kv[1]["score"] + (0.15 if kv[0] in held else 0.0)))
         # Relative selection: always hold the strongest names (gross, set
         # by breadth, carries the absolute-trend decision), which keeps
         # the book diversified instead of concentrated in the one name
@@ -353,29 +380,51 @@ class Bot:
                 buys.append((symbol, delta))
         for symbol, sell_usd, current in sorted(sells, key=lambda x: -x[1]):
             pos = positions[symbol]
-            if sell_usd >= 0.97 * current:
-                qty_str = pos["qty_str"]  # full exit: exact venue quantity
-            else:
-                qty = pos["qty"] * (sell_usd / current)
-                min_qty = UNIVERSE.get(symbol, ("", 0.0))[1]
-                if qty < min_qty:
-                    continue
-                qty_str = f"{qty:.8f}".rstrip("0").rstrip(".")
-            self.place(symbol, "sell", qty=qty_str)
-            time.sleep(1)
+            # Slice sells to the venue's per-order volume cap; the last
+            # slice of a full exit uses the exact remaining quantity.
+            remaining_usd = min(sell_usd, current)
+            sold_frac = 0.0
+            while remaining_usd > MIN_ORDER_USD * 0.5:
+                slice_usd = min(ORDER_SLICE_USD, remaining_usd)
+                if sell_usd >= 0.97 * current and slice_usd >= remaining_usd - 1:
+                    qty_str = pos["qty_str"] if sold_frac == 0 else \
+                        f"{pos['qty'] * (1 - sold_frac):.8f}".rstrip("0").rstrip(".")
+                else:
+                    qty = pos["qty"] * (slice_usd / current)
+                    min_qty = UNIVERSE.get(symbol, ("", 0.0))[1]
+                    if qty < min_qty:
+                        break
+                    qty_str = f"{qty:.8f}".rstrip("0").rstrip(".")
+                self.place(symbol, "sell", qty=qty_str)
+                sold_frac += slice_usd / current
+                remaining_usd -= slice_usd
+                time.sleep(2)
         for symbol, buy_usd in sorted(buys, key=lambda x: -x[1]):
-            if buy_usd < MIN_ORDER_USD:
-                continue
-            self.place(symbol, "buy", notional=buy_usd)
-            time.sleep(1)
+            remaining_usd = buy_usd
+            while remaining_usd >= MIN_ORDER_USD:
+                slice_usd = min(ORDER_SLICE_USD, remaining_usd)
+                self.place(symbol, "buy", notional=slice_usd)
+                remaining_usd -= slice_usd
+                time.sleep(2)
 
     def flatten(self, reason: str) -> None:
-        positions = self.positions()
-        for symbol, pos in positions.items():
-            if pos["qty"] > 0:
-                log(f"flatten ({reason}) {symbol} qty={pos['qty_str']}")
-                self.place(symbol, "sell", qty=pos["qty_str"])
-                time.sleep(1)
+        for _round in range(6):
+            positions = self.positions()
+            open_positions = {s: p for s, p in positions.items() if p["qty"] > 0}
+            if not open_positions:
+                return
+            for symbol, pos in open_positions.items():
+                # one volume-cap-sized slice per round, then re-read
+                if pos["value"] > ORDER_SLICE_USD and pos["value"] > 0:
+                    qty = pos["qty"] * (ORDER_SLICE_USD / pos["value"])
+                    qty_str = f"{qty:.8f}".rstrip("0").rstrip(".")
+                else:
+                    qty_str = pos["qty_str"]
+                log(f"flatten ({reason}) {symbol} qty={qty_str} "
+                    f"value={pos['value']:.0f}")
+                self.place(symbol, "sell", qty=qty_str)
+                time.sleep(2)
+            time.sleep(5)
 
     def ensure_fills(self, now: datetime) -> None:
         """Guarantee the >=10 fills gate late in the window."""

@@ -16,7 +16,7 @@ crypto paper-trading bot scored by annualized MPPM(gamma=10) over two
   and fills >= 10.
 - `bind.py` writes `PREDICTED.json` from one far-below-touch resting
   limit order carrying the deterministic `mf1:` bind nonce.
-- Strategy: long-only diversified momentum (top 3–6 of 16 liquid
+- Strategy: long-only diversified momentum (top 3-6 of 15 liquid
   pairs), breadth-scaled gross exposure, split-aware caps (protect a
   good first split, recover a losing one), drawdown guard, flatten
   into the deadline. See README.md for the full description.
