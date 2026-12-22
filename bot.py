@@ -45,6 +45,11 @@ MIN_ORDER_USD = 150.0
 MAX_NAME_WEIGHT = 0.30
 SLICE_PAUSE_SEC = 2.0
 
+# Browser-like User-Agent for every HTTP request: predicted.gg sits behind
+# Cloudflare, which answers the default Python-urllib agent with
+# HTTP 403 (error code 1010).  Kraken gets the same header for consistency.
+USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) vartek-trend-macro/1.1"
+
 # symbol -> (Kraken pair, venue minimum quantity).  HYPE and ZEC are left
 # out on purpose: the venue volume cap makes them effectively untradeable.
 UNIVERSE: dict[str, tuple[str, float]] = {
@@ -159,6 +164,7 @@ class PredictedClient:
                 headers={
                     "Authorization": f"Bearer {self.cfg.api_key}",
                     "Content-Type": "application/json",
+                    "User-Agent": USER_AGENT,
                 },
             )
             try:
@@ -272,7 +278,7 @@ def parse_volume_cap(message: str) -> float | None:
 
 def fetch_closes(pair: str) -> list[float]:
     url = f"https://api.kraken.com/0/public/OHLC?pair={pair}&interval=60"
-    request = urllib.request.Request(url, headers={"User-Agent": "vartek-trend-macro/1.0"})
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=20) as response:
         payload = json.loads(response.read().decode("utf-8"))
     if payload.get("error"):
