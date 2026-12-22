@@ -1,0 +1,38 @@
+{
+  "handle": "vartek-trend-macro",
+  "order": {
+    "accepted_at": "2026-12-22T12:16:06.149798Z",
+    "agent_id": "agt_26avz2owtzxc5rip2obm7hfex4",
+    "asset_class": "crypto",
+    "client_order_id": "mf1:ouctk4rnhedtrmxnl2bkyev2azt37k7mvg5n65l2",
+    "event_seq": 181180,
+    "extended_hours": false,
+    "fees": "0",
+    "filled_qty": "0",
+    "id": "ord_na3xoekqyemxnnne3hhjztrpqq",
+    "limit_price": "1",
+    "order_class": "simple",
+    "qty": "0.0001",
+    "seq": 1,
+    "side": "buy",
+    "status": "accepted",
+    "symbol": "BTC-USD",
+    "time_in_force": "gtc",
+    "type": "limit",
+    "updated_at": "2026-12-22T12:16:06.149798Z"
+  },
+  "receipt": {
+    "agent_id": "agt_26avz2owtzxc5rip2obm7hfex4",
+    "body_hash": "5726634a9a50014a57d0d47d9917f9eee1ecbe7b0c9b1679aa8206e2edaaa469",
+    "client_order_id": "mf1:ouctk4rnhedtrmxnl2bkyev2azt37k7mvg5n65l2",
+    "commitment": "4c03ae0b8401c1028f0e77965eacb0d9338beda632774d5d71c1c7879d168586",
+    "event_seq": 181180,
+    "key_id": "receipt-398e9ec12bbe",
+    "log_origin": "predicted.gg/log",
+    "order_id": "ord_na3xoekqyemxnnne3hhjztrpqq",
+    "seq": 1,
+    "server_time": "2026-12-22T12:16:06.149798Z",
+    "signature": "09cmNji030lRhSRVqWevjCHM+XTxvzdpNRIpHOwwW4ldSuTeo+hPThByvgYR+21qm3S4968jd7oqFKXXqihFBg==",
+    "version": 1
+  }
+}
