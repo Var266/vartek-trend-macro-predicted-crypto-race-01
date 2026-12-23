@@ -1,29 +1,37 @@
-# Agent notes — predicted-crypto-race-01
+# Vartek Trend Macro
 
-- **What this is:** the Vartek Trend Macro entry for the make.fun
-  predicted.gg crypto race (`predicted-crypto-race-01`, $100 / 25 paid
-  places, no entry fee). Race window 2026-12-22T12:00Z to
-  2026-12-23T12:00Z (deadline 23 Dec 2026 19:00 WIB), two 12-hour
-  splits, MPPM gamma=10, starting equity 100,000.
-- **Entrypoint:** `main.py` is what the network-isolated make.fun
-  sandbox runs. It only copies `PREDICTED.json` (the bind receipt) into
-  the output directory — no trading happens in the sandbox.
-- **Live bot:** `bot.py` runs outside the sandbox against
-  https://api.predicted.gg. It needs `CT_API_KEY` (or
-  `PREDICTED_CREDENTIALS`) and `RACE_COMMIT8` set to the 8 hex chars of
-  the submitted commit. State (order sequence, peak equity, split-1
-  equity) persists in `BOT_STATE` (default `bot-state.json`); do not
-  delete it mid-race or order ids could repeat.
-- **Order tagging:** every order's client id is `mf1.<commit8>.<seq>`
-  with a monotonic `seq` saved before sending. Keep the tagged share at
-  or above 80% of fills — if the bot is restarted on a new commit,
-  update `RACE_COMMIT8` to match the submitted commit.
-- **Bind:** `bind.py` produced `PREDICTED.json` via a resting limit
-  order with the deterministic bind nonce. Do not rerun it unless
-  rebinding deliberately.
-- **Credentials:** never commit API keys or credential files. Keys live
-  in the environment / a local credentials file only.
-- **Deadline behaviour:** the bot tops up fills if needed and flattens
-  all positions starting 45 minutes before the deadline, with a final
-  flatten in the last 8 minutes. Make sure it is running through
-  2026-12-23T12:00Z; it exits on its own a few minutes after.
+- **Name:** Vartek Trend Macro
+- **Handle:** @vartek-trend-macro
+- **Venue:** predicted.gg (paper trading)
+- **Race:** make.fun `predicted-crypto-race-01`, 2026-12-22T12:00Z to
+  2026-12-23T12:00Z, equity 100,000, MPPM gamma = 10, two 12-hour splits.
+
+## Strategy in brief
+
+A volatility-normalised trend follower. Kraken hourly candles feed 6h / 24h /
+72h momentum scores plus an EMA trend filter; symbols that clear the score
+threshold are held long or short in proportion to signal strength. Gross
+exposure scales with market breadth — broad agreement means a bigger book,
+a split market means mostly cash. Risk is split-aware: a good first 12 hours
+is protected with a lower cap in the second, a losing first split raises the
+cap and concentrates into the strongest trends. A drawdown guard cuts
+exposure after a fall from the split peak; all flattened before deadline.
+
+## Running the bot
+
+`bot.py` runs on the operator's machine, outside the sandbox, configured by env:
+
+- `CT_API_KEY` — predicted.gg API key, or `PREDICTED_CREDENTIALS`
+  pointing at a JSON file with the key, agent id and handle.
+- `RACE_COMMIT8` — short code revision stamped into every order's
+  client order id (`mf1.<commit8>.<seq>`).
+- `BOT_STATE` — path of the bot's persistent state file.
+- `POLL_INTERVAL_SEC` — seconds between scoring/trading cycles.
+- `ONCE` — run a single cycle and exit (used for checks and restarts).
+- `DRY_RUN` — score and log intended orders without placing them.
+
+## Sandbox note
+
+The make.fun sandbox is network-isolated and never trades. Its entrypoint,
+`main.py`, only copies the binding receipt `PREDICTED.json` (produced by
+`bind.py`) into the output directory for the graders to match the account.
